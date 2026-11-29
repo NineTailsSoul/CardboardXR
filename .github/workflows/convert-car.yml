@@ -12,13 +12,14 @@ jobs:
       - name: Install Blender
         run: |
           sudo apt-get update
-          sudo apt-get install -y blender
+          sudo apt-get install -y blender python3-numpy
           blender --version
 
       - name: Convert glb to fbx
         run: |
           mkdir -p out
-          blender -b --python Tools/car-convert/convert.py -- Tools/car-convert/car_light.glb out/car.fbx
+          blender -b --python-exit-code 1 --python Tools/car-convert/convert.py -- Tools/car-convert/car_light.glb out/car.fbx
+          test -f out/car.fbx
           ls -lh out
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
