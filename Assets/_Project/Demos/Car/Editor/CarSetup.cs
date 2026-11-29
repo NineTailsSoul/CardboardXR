@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using CardboardXR.Demos;
 using CardboardXR.Demos.Car;
 using UnityEditor;
@@ -6,7 +8,7 @@ using UnityEngine;
 
 namespace ProjectBootstrap
 {
-    // Car: turns Models/car.fbx into a prefab (scaled to a real car, bottom on the floor), and the demo.
+    // Car: turns Models/car.obj into a prefab (scaled to a real car, wheels on the floor), and the demo.
     class CarSetup : DemoSetup
     {
         // How long the car is, in meters. Change this number to make it bigger or smaller.
@@ -27,7 +29,7 @@ namespace ProjectBootstrap
 
         public override void BuildScene(string folder)
         {
-            var modelPath = $"{folder}/Models/car.fbx";
+            var modelPath = $"{folder}/Models/car.obj";
             var model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
             GameObject prefab = null;
             if (model == null)
@@ -58,8 +60,12 @@ namespace ProjectBootstrap
             car.transform.localPosition = Vector3.zero;
             car.transform.localRotation = Quaternion.identity;
             car.transform.localScale = Vector3.one;
+            foreach (var part in car.GetComponentsInChildren<Transform>(true))
+                part.gameObject.SetActive(true);
 
-            var renderers = car.GetComponentsInChildren<Renderer>();
+            var renderers = car.GetComponentsInChildren<Renderer>(true);
+            Debug.Log($"[Car] Imported model: {car.GetComponentsInChildren<Transform>(true).Length} objects, " +
+            $"{car.GetComponentsInChildren<MeshFilter>(true).Length} mesh filters, {renderers.Length} renderers");
             if (renderers.Length == 0)
             {
                 Debug.LogError("[Car] The model has no renderers");
@@ -67,11 +73,14 @@ namespace ProjectBootstrap
                 return null;
             }
 
-            // The model's own materials may be pink in this project, so each one is rebuilt with the
-            // project's unlit shader, keeping its color and its main texture.
+            // Colors and pictures come from car.mtl, read here as text, by material name.
+            var mtl = ReadMtl($"{folder}/Models/car.mtl");
+            Debug.Log($"[Car] car.mtl has {mtl.Count} materials");
+
             var made = new Dictionary<Material, Material>();
             foreach (var renderer in renderers)
             {
+                renderer.enabled = true;
                 var old = renderer.sharedMaterials;
                 var fresh = new Material[old.Length];
                 for (var i = 0; i < old.Length; i++)
@@ -82,13 +91,21 @@ namespace ProjectBootstrap
                     if (!made.TryGetValue(source, out var copy))
                     {
                         var color = Color.white;
-                        if (source.HasProperty("_BaseColor"))
-                            color = source.GetColor("_BaseColor");
-                        else if (source.HasProperty("_Color"))
-                            color = source.GetColor("_Color");
-                        color.a = 1f;
-                        var texture = source.mainTexture as Texture2D;
-                        copy = StereoBuilder.CreateMaterial($"Car Material {made.Count}", DemoAssets.Unlit, color, texture, 1f, folder);
+                        Texture2D texture = null;
+                        if (mtl.TryGetValue(source.name, out var entry))
+                        {
+                            color = entry.color;
+                            if (!string.IsNullOrEmpty(entry.texture))
+                                texture = AssetDatabase.LoadAssetAtPath<Texture2D>($"{folder}/Models/{entry.texture}");
+                            if (texture != null)
+                                color = Color.white;
+                            Debug.Log($"[Car] Material {source.name}: color {color}, picture {(texture != null ? entry.texture : "none")}");
+                        }
+                        else
+                        {
+                            Debug.LogWarning($"[Car] Material {source.name} is not in car.mtl; using white");
+                        }
+                        copy = StereoBuilder.CreateMaterial($"Car {source.name}", DemoAssets.Unlit, color, texture, 1f, folder);
                         made[source] = copy;
                     }
                     fresh[i] = copy;
@@ -105,7 +122,7 @@ namespace ProjectBootstrap
             car.transform.localPosition = new Vector3(-bounds.center.x * scale, -bounds.min.y * scale, -bounds.center.z * scale);
 
             var triangles = 0;
-            foreach (var filter in car.GetComponentsInChildren<MeshFilter>())
+            foreach (var filter in car.GetComponentsInChildren<MeshFilter>(true))
             {
                 var mesh = filter.sharedMesh;
                 if (mesh == null)
@@ -119,6 +136,51 @@ namespace ProjectBootstrap
             var prefab = PrefabUtility.SaveAsPrefabAsset(root, $"{folder}/Car.prefab");
             Object.DestroyImmediate(root);
             return prefab;
+        }
+
+        // Reads newmtl, Kd and map_Kd lines. The Kd values in the file are linear, so they are turned
+        // into the values Unity's color fields expect.
+        static Dictionary<string, (Color color, string texture)> ReadMtl(string assetPath)
+        {
+            var result = new Dictionary<string, (Color color, string texture)>();
+            if (!File.Exists(assetPath))
+            {
+                Debug.LogWarning($"[Car] No material file at {assetPath}");
+                return result;
+            }
+            string name = null;
+            var color = Color.white;
+            string texture = null;
+            foreach (var raw in File.ReadAllLines(assetPath))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith("newmtl "))
+                {
+                    if (name != null)
+                        result[name] = (color, texture);
+                    name = line.Substring(7).Trim();
+                    color = Color.white;
+                    texture = null;
+                }
+                else if (line.StartsWith("Kd "))
+                {
+                    var p = line.Split(' ', System.StringSplitOptions.RemoveEmptyEntries);
+                    if (p.Length >= 4)
+                    {
+                        var linear = new Color(float.Parse(p[1], CultureInfo.InvariantCulture),
+                                               float.Parse(p[2], CultureInfo.InvariantCulture), float.Parse(p[3], CultureInfo.InvariantCulture), 1f);
+                        color = linear.gamma;
+                        color.a = 1f;
+                    }
+                }
+                else if (line.StartsWith("map_Kd "))
+                {
+                    texture = Path.GetFileName(line.Substring(7).Trim());
+                }
+            }
+            if (name != null)
+                result[name] = (color, texture);
+            return result;
         }
     }
 }
